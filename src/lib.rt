@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `rattle-convex`: Pure-Rattle 2D Computational Geometry (Convex Hull, Diameter, Area & Closest Pair).
+//!
+//! Zero external dependencies, zero `unsafe`:
+//! - Andrew's Monotone Chain $O(N \log N)$ Convex Hull (`convex_hull`)
+//! - Rotating Calipers convex polygon diameter (`polygon_diameter`)
+//! - Shoelace signed/unsigned polygon area (`polygon_area`) & Ray-Casting `point_in_polygon`
+//! - Proper/improper segment intersection (`segments_intersect`) & $O(N \log N)$ `closest_pair_dist`.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use std::cmp::Ordering;
+use std::vec::Vec;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pt2 {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Pt2 {
+    pub fn new(x: f64, y: f64) -> Pt2 {
+        Pt2 { x, y }
+    }
+
+    pub fn dist2(self, o: Pt2) -> f64 {
+        let dx = self.x - o.x;
+        let dy = self.y - o.y;
+        dx * dx + dy * dy
+    }
+}
+
+/// 2D cross product `(b - a) x (c - a)`.
+pub fn cross(a: Pt2, b: Pt2, c: Pt2) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+/// Andrew's Monotone Chain Convex Hull in counter-clockwise order ($O(N \log N)$).
+pub fn convex_hull(points: &[Pt2]) -> Vec<Pt2> {
+    let mut pts = points.to_vec();
+    pts.sort_by(|a, b| {
+        a.x.partial_cmp(&b.x)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.y.partial_cmp(&b.y).unwrap_or(Ordering::Equal))
+    });
+    pts.dedup_by(|a, b| (a.x - b.x).abs() < 1e-12 && (a.y - b.y).abs() < 1e-12);
+    if pts.len() <= 2 {
+        return pts;
+    }
+    let mut lower: Vec<Pt2> = Vec::new();
+    for &p in &pts {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper: Vec<Pt2> = Vec::new();
+    for &p in pts.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+/// Computes unsigned area of a simple polygon using the Shoelace formula.
+pub fn polygon_area(poly: &[Pt2]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    for i in 0..poly.len() {
+        let j = (i + 1) % poly.len();
+        sum += poly[i].x * poly[j].y - poly[j].x * poly[i].y;
+    }
+    0.5 * sum.abs()
+}
+
+/// Computes the diameter (maximum Euclidean distance) of a CCW convex hull via Rotating Calipers.
+pub fn convex_diameter(hull: &[Pt2]) -> f64 {
+    let n = hull.len();
+    if n <= 1 {
+        return 0.0;
+    }
+    if n == 2 {
+        return hull[0].dist2(hull[1]).sqrt();
+    }
+    let mut j = 1usize;
+    let mut best2 = 0.0f64;
+    for i in 0..n {
+        let ni = (i + 1) % n;
+        while cross(hull[i], hull[ni], hull[(j + 1) % n]).abs()
+            > cross(hull[i], hull[ni], hull[j]).abs()
+        {
+            j = (j + 1) % n;
+        }
+        best2 = best2.max(hull[i].dist2(hull[j])).max(hull[ni].dist2(hull[j]));
+    }
+    best2.sqrt()
+}
+
+/// Ray-casting point-in-polygon test (inclusive of polygon vertices/edges).
+pub fn point_in_polygon(p: Pt2, poly: &[Pt2]) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[j];
+        // Boundary check
+        if cross(a, b, p).abs() < 1e-12
+            && p.x >= a.x.min(b.x) - 1e-12
+            && p.x <= a.x.max(b.x) + 1e-12
+            && p.y >= a.y.min(b.y) - 1e-12
+            && p.y <= a.y.max(b.y) + 1e-12
+        {
+            return true;
+        }
+        let cond = (a.y > p.y) != (b.y > p.y);
+        if cond {
+            let x_int = (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x;
+            if p.x < x_int {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Tests whether closed 2D line segments `a-b` and `c-d` intersect.
+pub fn segments_intersect(a: Pt2, b: Pt2, c: Pt2, d: Pt2) -> bool {
+    let d1 = cross(a, b, c);
+    let d2 = cross(a, b, d);
+    let d3 = cross(c, d, a);
+    let d4 = cross(c, d, b);
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
+        return true;
+    }
+    let on_seg = |u: Pt2, v: Pt2, q: Pt2| {
+        q.x >= u.x.min(v.x) - 1e-12
+            && q.x <= u.x.max(v.x) + 1e-12
+            && q.y >= u.y.min(v.y) - 1e-12
+            && q.y <= u.y.max(v.y) + 1e-12
+    };
+    (d1.abs() < 1e-12 && on_seg(a, b, c))
+        || (d2.abs() < 1e-12 && on_seg(a, b, d))
+        || (d3.abs() < 1e-12 && on_seg(c, d, a))
+        || (d4.abs() < 1e-12 && on_seg(c, d, b))
+}
+
+fn closest_rec(px: &[Pt2]) -> f64 {
+    let n = px.len();
+    if n <= 3 {
+        let mut best = f64::INFINITY;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                best = best.min(px[i].dist2(px[j]).sqrt());
+            }
+        }
+        return best;
+    }
+    let mid = n / 2;
+    let mid_x = px[mid].x;
+    let mut d = closest_rec(&px[..mid]).min(closest_rec(&px[mid..]));
+    let mut strip: Vec<Pt2> = px
+        .iter()
+        .copied()
+        .filter(|p| (p.x - mid_x).abs() < d)
+        .collect();
+    strip.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap_or(Ordering::Equal));
+    for i in 0..strip.len() {
+        let mut j = i + 1;
+        while j < strip.len() && (strip[j].y - strip[i].y) < d {
+            d = d.min(strip[i].dist2(strip[j]).sqrt());
+            j += 1;
+        }
+    }
+    d
+}
+
+/// Computes minimum Euclidean distance between any pair of points in $O(N \log N)$.
+pub fn closest_pair_dist(points: &[Pt2]) -> Option<f64> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut px = points.to_vec();
+    px.sort_by(|a, b| {
+        a.x.partial_cmp(&b.x)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.y.partial_cmp(&b.y).unwrap_or(Ordering::Equal))
+    });
+    Some(closest_rec(&px))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convex_hull_diameter_area_pip_segments_and_closest_pair() {
+        let pts = [
+            Pt2::new(0.0, 0.0),
+            Pt2::new(4.0, 0.0),
+            Pt2::new(4.0, 3.0),
+            Pt2::new(0.0, 3.0),
+            Pt2::new(2.0, 1.5), // interior point
+            Pt2::new(2.1, 1.5), // close interior pair (dist = 0.1)
+        ];
+        let hull = convex_hull(&pts);
+        assert_eq!(hull.len(), 4);
+        assert!((polygon_area(&hull) - 12.0).abs() < 1e-9);
+        assert!((convex_diameter(&hull) - 5.0).abs() < 1e-9);
+        assert!(point_in_polygon(Pt2::new(2.0, 1.5), &hull));
+        assert!(!point_in_polygon(Pt2::new(5.0, 1.5), &hull));
+        assert!(segments_intersect(
+            Pt2::new(0.0, 0.0),
+            Pt2::new(4.0, 4.0),
+            Pt2::new(0.0, 4.0),
+            Pt2::new(4.0, 0.0),
+        ));
+        assert!((closest_pair_dist(&pts).unwrap() - 0.1).abs() < 1e-9);
+    }
+}

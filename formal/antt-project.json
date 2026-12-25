@@ -1,0 +1,6 @@
+{
+  "name": "rattle_convex_formal",
+  "mounts": {
+    "std": "../.antt-std"
+  }
+}
